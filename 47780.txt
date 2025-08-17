@@ -1,0 +1,161 @@
+from typing import List
+from bot import Bot
+from type.poker_action import PokerAction
+from type.round_state import RoundStateClient
+import eval7
+
+class SimplePlayer(Bot):
+    def __init__(self):
+        super().__init__()
+        self.hand = []
+        self.my_stack = 0
+        self.big_blind_amount = 0
+
+    def on_start(self, starting_chips: int, player_hands: List[str], blind_amount: int, big_blind_player_id: int, small_blind_player_id: int, all_players: List[int]):
+        print("Player called on game start")
+        print("Player hands: ", player_hands)
+        print("Blind: ", blind_amount)
+        print("Big blind player id: ", big_blind_player_id)
+        print("Small blind player id: ", small_blind_player_id)
+        print("All players in game: ", all_players)
+        print("My id: ", self.id)
+        self.hand = player_hands
+
+    def on_round_start(self, round_state: RoundStateClient, remaining_chips: int):
+        print("Player called on round start")
+        print("Round state: ", round_state)
+
+    def get_action(self, round_state: RoundStateClient, remaining_chips: int):
+        print("Player called get action")
+
+        key = self.id if self.id is not None else 0
+        if key in round_state.player_bets:
+            my_bet = round_state.player_bets[key]
+        elif str(key) in round_state.player_bets:
+            my_bet = round_state.player_bets[str(key)]  # type: ignore
+        else:
+            my_bet = 0
+        amount_to_call = round_state.current_bet - my_bet
+        pot = round_state.pot
+        pot_odds = amount_to_call / (pot + amount_to_call) if (pot + amount_to_call) > 0 else 1
+        aggression = self.get_aggression_level(pot, remaining_chips)
+
+        # Even more aggressive preflop
+        if round_state.round_num == 1:
+            card1, card2 = self.hand
+            r1, r2 = card1[0], card2[0]
+            s1, s2 = card1[1], card2[1]
+            ranks = {r1, r2}
+            suited = s1 == s2
+            pocket_pair = r1 == r2
+            broadways = {'A', 'K', 'Q', 'J', 'T'}
+            faces = {'A', 'K', 'Q', 'J'}
+            is_suited_connector = suited and r1 != r2 and abs(ord(r1) - ord(r2)) == 1 and (r1 in 'AKQJT9876' and r2 in 'AKQJT9876')
+            is_suited_ace = suited and ('A' in ranks)
+            is_face_combo = r1 in faces and r2 in faces
+            play_hand = (
+                pocket_pair or
+                is_suited_connector or
+                is_suited_ace or
+                is_face_combo or
+                (r1 in broadways or r2 in broadways)
+            )
+            if not play_hand:
+                return PokerAction.FOLD, 0
+            # Be even more aggressive: raise bigger if possible, else call
+            if amount_to_call == 0:
+                return PokerAction.RAISE, min(int(0.7 * remaining_chips), remaining_chips)
+            else:
+                # Sometimes 3-bet (re-raise) with strong hands
+                if pocket_pair or is_face_combo or (r1 == 'A' or r2 == 'A'):
+                    return PokerAction.RAISE, min(int(0.7 * remaining_chips), remaining_chips)
+                return PokerAction.CALL, amount_to_call
+
+        # Smarter and more aggressive postflop
+        board = getattr(round_state, 'community_cards', [])
+        hole = self.hand
+        ranks = [card[0] for card in hole]
+        board_ranks = [card[0] for card in board]
+        has_pair = any(r in board_ranks for r in ranks) or (hole[0][0] == hole[1][0])
+        # Top pair or better
+        top_pair = False
+        two_pair_or_better = False
+        if board_ranks:
+            top_board_rank = max(board_ranks)
+            top_pair = any(r == top_board_rank for r in ranks)
+            all_ranks = ranks + board_ranks
+            two_pair_or_better = len(set(all_ranks)) <= len(all_ranks) - 1
+        # Strong draws
+        has_flush_draw = False
+        has_straight_draw = False
+        if board:
+            suits = [card[1] for card in hole + board]
+            for s in 'hdcs':
+                if suits.count(s) >= 4:
+                    has_flush_draw = True
+            all_ranks = set(ranks + board_ranks)
+            rank_order = '23456789TJQKA'
+            for i in range(len(rank_order) - 3):
+                if len([c for c in rank_order[i:i+4] if c in all_ranks]) >= 3:
+                    has_straight_draw = True
+        import random
+        # Aggressive with top pair+, strong draws
+        if two_pair_or_better or top_pair or has_flush_draw or has_straight_draw:
+            if amount_to_call == 0:
+                return PokerAction.RAISE, min(int(0.7 * remaining_chips), remaining_chips)
+            else:
+                # Sometimes re-raise with strong
+                if two_pair_or_better or (top_pair and random.random() < 0.5):
+                    return PokerAction.RAISE, min(int(0.7 * remaining_chips), remaining_chips)
+                return PokerAction.CALL, amount_to_call
+        # Bluff more often when checked to
+        elif amount_to_call == 0 and random.random() < 0.5:
+            return PokerAction.RAISE, min(int(0.5 * remaining_chips), remaining_chips)
+        # Call with middle pair or weak draw
+        elif has_pair or has_flush_draw or has_straight_draw:
+            return PokerAction.CALL, amount_to_call
+        # Otherwise fold
+        elif amount_to_call == 0:
+            return PokerAction.CHECK, 0
+        else:
+            return PokerAction.FOLD, 0
+
+    def preflop_equity(self, hole_cards: List[str], trials: int = 1000) -> float:
+        deck = eval7.Deck()
+        hole = [eval7.Card(c) for c in hole_cards]
+        for c in hole:
+            deck.cards.remove(c)
+
+        wins = 0
+        for _ in range(trials):
+            deck.shuffle()
+            sample = deck.peek(7)
+            opp = sample[:2]
+            board = sample[2:]
+
+            our_score = eval7.evaluate(hole + board)
+            opp_score = eval7.evaluate(opp + board)
+
+            if our_score > opp_score:
+                wins += 1
+            elif our_score == opp_score:
+                wins += 0.5
+
+        return wins / trials
+
+    def get_aggression_level(self, pot: int, remaining_chips: int) -> str:
+        ratio = pot / remaining_chips if remaining_chips > 0 else float('inf')
+        if ratio < 0.25:
+            return "high"
+        elif ratio < 0.5:
+            return "medium"
+        else:
+            return "low"
+
+    def on_end_round(self, round_state: RoundStateClient, remaining_chips: int):
+        print("Player called on end round")
+
+    def on_end_game(self, round_state: RoundStateClient, player_score: float, all_scores: dict, active_players_hands: dict):
+        print("Player called on end game, with player score: ", player_score)
+        print("All final scores: ", all_scores)
+        print("Active players hands: ", active_players_hands) 

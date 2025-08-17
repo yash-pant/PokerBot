@@ -1,6 +1,7 @@
 import argparse
 import os
 from time import sleep
+from typing import Optional
 from config import RESULT_FILE, DEFAULT_HOST, DEFAULT_PORT, CLIENT_LOG_FILE
 from runner import Runner
 import logging
@@ -8,7 +9,7 @@ import logging
 from player import SimplePlayer
 
 
-def main(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, log_file_path: str = None, result_path=RESULT_FILE, simulation: bool = False, simulation_round: int = 6, local: bool = False, debug: bool = False) -> None:
+def main(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, log_file_path: Optional[str] = None, result_path=RESULT_FILE, simulation: bool = False, simulation_round: int = 6, local: bool = False, debug: bool = False) -> None:
     """Main entry point for the poker bot runner."""
     
     # Configure logging - always log to both console and file
